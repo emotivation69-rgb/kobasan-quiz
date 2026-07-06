@@ -54,6 +54,9 @@
   #scr-game { padding-top:max(10px,env(safe-area-inset-top)); }
   .game-head { width:100%; max-width:420px; display:flex; justify-content:space-between; align-items:baseline;
     font-weight:bold; font-size:1.05rem; margin-bottom:8px; }
+  #q-timer { font-size:1.3rem; padding:2px 14px; border-radius:12px; background:rgba(255,255,255,.75); }
+  #q-timer.low { background:#e05252; color:#fff; animation:pulse .5s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.15)} }
   .qimg-wrap { width:100%; max-width:420px; height:42dvh; background:#fff; border-radius:16px;
     box-shadow:0 4px 12px rgba(0,0,0,.2); display:flex; align-items:center; justify-content:center; overflow:hidden; margin-bottom:14px; }
   .qimg-wrap img { max-width:100%; max-height:100%; object-fit:contain; }
@@ -164,7 +167,8 @@
 <div id="scr-game" class="screen">
   <div class="game-head">
     <span id="q-no">1問目</span>
-    <span id="q-score">0/0</span>
+    <span id="q-timer">⏱ 5</span>
+    <span id="q-score">0 / 0</span>
   </div>
   <div class="qimg-wrap"><img id="q-img" alt="問題画像"></div>
   <div class="answers" id="answers"></div>
@@ -441,16 +445,55 @@ async function startGame(total) {
     }
     order.push(...batch);
   }
-  game = { total, order: order.slice(0, total), idx: 0, correct: 0, answered: 0, lock: false };
+  // 制限時間: 30問モードは3秒、それ以外は5秒
+  const limit = total === 30 ? 3 : 5;
+  game = { total, order: order.slice(0, total), idx: 0, correct: 0, answered: 0, lock: false, limit, timerId: null };
   show("scr-game");
   nextQuestion();
+}
+function startTimer() {
+  const g = game;
+  let remain = g.limit;
+  const el = document.getElementById("q-timer");
+  const draw = () => {
+    el.textContent = "⏱ " + remain;
+    el.classList.toggle("low", remain <= 2);
+  };
+  draw();
+  g.timerId = setInterval(() => {
+    remain--;
+    draw();
+    if (remain <= 0) { stopTimer(); timeUp(); }
+  }, 1000);
+}
+function stopTimer() {
+  if (game && game.timerId) { clearInterval(game.timerId); game.timerId = null; }
+}
+function timeUp() {
+  const g = game;
+  if (g.lock) return;
+  g.lock = true;
+  g.answered++;
+  const correct = g.order[g.idx].answer;
+  document.querySelectorAll(".ans-btn").forEach(b => {
+    b.disabled = true;
+    if (b.textContent === correct) b.classList.add("correct");
+  });
+  const j = document.getElementById("judge");
+  j.textContent = "⏰";
+  j.style.display = "flex";
+  setTimeout(() => {
+    j.style.display = "none";
+    g.idx++;
+    nextQuestion();
+  }, 1300);
 }
 async function nextQuestion() {
   const g = game;
   if (g.idx >= g.total) { showResult(); return; }
   const im = g.order[g.idx];
   document.getElementById("q-no").textContent = `${g.idx + 1}問目`;
-  document.getElementById("q-score").textContent = `${g.correct}/${g.answered}`;
+  document.getElementById("q-score").textContent = `${g.correct} / ${g.total}`;
   document.getElementById("q-img").src = im.data;
 
   const choices = await getMeta("choices");
@@ -477,10 +520,12 @@ async function nextQuestion() {
     b.onclick = () => answer(b, o, im.answer);
     box.appendChild(b);
   }
+  startTimer();
 }
 function answer(btn, chosen, correct) {
   const g = game;
   if (g.lock) return;
+  stopTimer();
   g.lock = true;
   g.answered++;
   const ok = chosen === correct;
@@ -493,7 +538,7 @@ function answer(btn, chosen, correct) {
   const j = document.getElementById("judge");
   j.textContent = ok ? "⭕" : "❌";
   j.style.display = "flex";
-  document.getElementById("q-score").textContent = `${g.correct}/${g.answered}`;
+  document.getElementById("q-score").textContent = `${g.correct} / ${g.total}`;
   setTimeout(() => {
     j.style.display = "none";
     g.idx++;
