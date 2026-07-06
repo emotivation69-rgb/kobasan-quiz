@@ -96,9 +96,14 @@
   .note { font-size:.85rem; color:#8a5a2b; text-align:center; margin:6px 0 12px; line-height:1.5; }
   #file-input { display:none; }
   .spacer { flex:1; }
+  #mute-btn { position:fixed; top:max(10px,env(safe-area-inset-top)); left:12px; z-index:200;
+    width:44px; height:44px; border:none; border-radius:50%; font-size:1.2rem; cursor:pointer;
+    background:rgba(255,255,255,.8); box-shadow:0 2px 6px rgba(0,0,0,.2); }
 </style>
 </head>
 <body>
+
+<button id="mute-btn" onclick="toggleMute()" aria-label="音のオン/オフ">🔊</button>
 
 <!-- タイトル -->
 <div id="scr-title" class="screen active">
@@ -249,6 +254,134 @@ const KOBA = "こばさん";
 const INITIAL_CHOICES = [KOBA,"まるさん","ケンコバ","マシオカ","獅子谷弟","中邑真輔","小林旭",
   "ケンドーカシン","石澤常光","蝶野正洋","ミスターマリック","藤本敏史","小沢仁志","天山広吉","ロバート秋山"];
 
+/* ================= サウンド(Web Audio) ================= */
+let actx = null, musicGain = null, sfxGain = null, currentMusic = null;
+let muted = localStorage.getItem("koba-muted") === "1";
+
+// 音名 → 周波数 ("C4","D#5","-"(休符) 等)
+function ntf(name) {
+  if (!name || name === "-") return 0;
+  const map = { C:0,"C#":1,D:2,"D#":3,E:4,F:5,"F#":6,G:7,"G#":8,A:9,"A#":10,B:11 };
+  const m = name.match(/^([A-G]#?)(\d)$/);
+  if (!m) return 0;
+  const midi = map[m[1]] + (parseInt(m[2]) + 1) * 12;
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+function seq(s) { return s.trim().split(/\s+/); }
+
+// BGMトラック(ステップシーケンサ) tempo=1ステップの秒数
+const TRACKS = {
+  title: { tempo: 0.22,
+    mel:  seq("E5 - G5 - A5 - G5 - A5 - F5 - D5 - B4 -"),
+    bass: seq("C3 - - - A2 - - - F2 - - - G2 - - -") },
+  game: { tempo: 0.15,
+    mel:  seq("C5 C5 E5 G5 E5 G5 C6 G5 A5 A5 F5 A5 G5 E5 D5 -"),
+    bass: seq("C3 C3 C3 C3 A2 A2 A2 A2 F2 F2 F2 F2 G2 G2 G2 G2") },
+  win: { tempo: 0.18,
+    mel:  seq("C5 E5 G5 C6 E6 G5 C6 E6 D6 B5 G5 D6 C6 - - -"),
+    bass: seq("C3 - G2 - C3 - E3 - G2 - B2 - C3 - - -") },
+  lose: { tempo: 0.26,
+    mel:  seq("E5 - D#5 - D5 - C#5 - C5 - - - B4 - - -"),
+    bass: seq("A2 - - - A2 - - - E2 - - - E2 - - -") }
+};
+
+function initAudio() {
+  const fresh = !actx;
+  if (!actx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC();
+    musicGain = actx.createGain(); musicGain.gain.value = muted ? 0 : 0.10; musicGain.connect(actx.destination);
+    sfxGain = actx.createGain();   sfxGain.gain.value = muted ? 0 : 0.22;   sfxGain.connect(actx.destination);
+    // iOSのSpeechSynthesisをユーザー操作中に解錠
+    try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+  }
+  if (actx.state === "suspended") actx.resume();
+  if (fresh) { const cur = document.querySelector(".screen.active"); if (cur) musicForScreen(cur.id); }
+}
+
+function tone(freq, start, dur, type, out, peak) {
+  if (!actx || !freq) return;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(0.0001, start);
+  g.gain.exponentialRampToValueAtTime(peak, start + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+  o.connect(g); g.connect(out);
+  o.start(start); o.stop(start + dur + 0.03);
+}
+
+function startMusic(name) {
+  stopMusic();
+  if (!actx || muted) return;
+  const t = TRACKS[name]; if (!t) return;
+  let step = 0, nextTime = actx.currentTime + 0.08;
+  const dur = t.tempo;
+  const push = () => {
+    while (nextTime < actx.currentTime + 0.3) {
+      const m = t.mel[step % t.mel.length], b = t.bass[step % t.bass.length];
+      if (m !== "-") tone(ntf(m), nextTime, dur * 0.85, "square", musicGain, 0.6);
+      if (b !== "-") tone(ntf(b), nextTime, dur * 0.9, "triangle", musicGain, 0.8);
+      nextTime += dur; step++;
+    }
+  };
+  push();
+  currentMusic = { interval: setInterval(push, 60) };
+}
+function stopMusic() {
+  if (currentMusic) { clearInterval(currentMusic.interval); currentMusic = null; }
+}
+
+function sfxCorrect() {
+  if (!actx || muted) return;
+  const t = actx.currentTime;
+  ["C5","E5","G5","C6"].forEach((n, i) => tone(ntf(n), t + i * 0.08, 0.13, "square", sfxGain, 1));
+}
+function sfxWrong() {
+  if (!actx || muted) return;
+  const t = actx.currentTime;
+  tone(ntf("G3"), t, 0.18, "sawtooth", sfxGain, 1);
+  tone(ntf("F#3"), t + 0.17, 0.36, "sawtooth", sfxGain, 1);
+}
+function sfxTimeout() {
+  if (!actx || muted) return;
+  const t = actx.currentTime;
+  tone(ntf("A5"), t, 0.06, "square", sfxGain, 0.8);
+  tone(ntf("A5"), t + 0.13, 0.06, "square", sfxGain, 0.8);
+  tone(ntf("D3"), t + 0.28, 0.4, "sawtooth", sfxGain, 1);
+}
+
+// しゃべり(嬉しい/罵倒ボイス)。iOSは環境により無音のことあり(BGMで感情は伝わる)
+function speak(text, opts) {
+  try {
+    if (muted || !("speechSynthesis" in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ja-JP";
+    u.rate = (opts && opts.rate) || 1;
+    u.pitch = (opts && opts.pitch) || 1;
+    u.volume = 1;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  } catch (e) {}
+}
+
+function toggleMute() {
+  muted = !muted;
+  localStorage.setItem("koba-muted", muted ? "1" : "0");
+  if (musicGain) musicGain.gain.value = muted ? 0 : 0.10;
+  if (sfxGain) sfxGain.gain.value = muted ? 0 : 0.22;
+  if (muted) { stopMusic(); try { speechSynthesis.cancel(); } catch (e) {} }
+  else { initAudio(); const cur = document.querySelector(".screen.active"); if (cur) musicForScreen(cur.id); }
+  document.getElementById("mute-btn").textContent = muted ? "🔇" : "🔊";
+}
+
+// 最初のタップで音を解錠
+document.addEventListener("pointerdown", initAudio, { once: true });
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("mute-btn").textContent = muted ? "🔇" : "🔊";
+});
+/* ================================================= */
+
 /* ---------- IndexedDB ---------- */
 let db;
 function openDB() {
@@ -289,6 +422,13 @@ function show(id) {
   document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
   document.getElementById(id).classList.add("active");
   document.getElementById(id).scrollTop = 0;
+  musicForScreen(id);
+}
+// 画面に応じたBGM(ゲーム/結果は各所で個別に鳴らすのでここでは扱わない)
+function musicForScreen(id) {
+  if (id === "scr-game" || id === "scr-result") return;
+  if (id === "scr-bye") { stopMusic(); return; }
+  startMusic("title");
 }
 function renderSettings() { show("scr-settings"); }
 
@@ -436,18 +576,41 @@ async function startGame(total) {
     alert("正解が設定された画像がないよ！\n設定 →「画像と正解を紐付け」で正解を登録してね。");
     return;
   }
-  // 出題順:プールをシャッフルして繋げる(同じ画像が連続しないように)
-  const order = [];
-  while (order.length < total) {
-    const batch = shuffle(pool.slice());
-    if (order.length && batch[0].id === order[order.length - 1].id && batch.length > 1) {
-      [batch[0], batch[1]] = [batch[1], batch[0]];
-    }
-    order.push(...batch);
+  // 出題順を作る
+  // ルール: こばさんの画像(全4種)は全モードで必ず全部出す
+  const kobaImgs = pool.filter(im => im.answer === KOBA);
+  const others = pool.filter(im => im.answer !== KOBA);
+  const fillSrc = others.length ? others : pool;   // こばさんしか無い場合の保険
+
+  let guaranteed = shuffle(kobaImgs.slice());
+  if (guaranteed.length > total) guaranteed = guaranteed.slice(0, total);
+
+  const fill = [];
+  let bag = [];
+  while (fill.length < total - guaranteed.length) {
+    if (!bag.length) bag = shuffle(fillSrc.slice());
+    fill.push(bag.pop());
   }
+
+  let order = shuffle(guaranteed.concat(fill));
+  // 同じ画像が連続しないよう軽く整える
+  for (let i = 1; i < order.length; i++) {
+    if (order[i].id === order[i - 1].id) {
+      for (let j = i + 1; j < order.length; j++) {
+        if (order[j].id !== order[i - 1].id && (i + 1 >= order.length || order[j].id !== order[i + 1].id)) {
+          [order[i], order[j]] = [order[j], order[i]];
+          break;
+        }
+      }
+    }
+  }
+
   // 制限時間: 30問モードは3秒、それ以外は5秒
   const limit = total === 30 ? 3 : 5;
-  game = { total, order: order.slice(0, total), idx: 0, correct: 0, answered: 0, lock: false, limit, timerId: null };
+  // まるさんを最低1回は選択肢に出す(その問題のindexを予約)
+  const marusanIdx = Math.floor(Math.random() * total);
+  game = { total, order, idx: 0, correct: 0, answered: 0, lock: false, limit, timerId: null, marusanIdx };
+  startMusic("game");
   show("scr-game");
   nextQuestion();
 }
@@ -474,6 +637,7 @@ function timeUp() {
   if (g.lock) return;
   g.lock = true;
   g.answered++;
+  sfxTimeout();
   const correct = g.order[g.idx].answer;
   document.querySelectorAll(".ans-btn").forEach(b => {
     b.disabled = true;
@@ -508,6 +672,12 @@ async function nextQuestion() {
   }
   const rest = shuffle(choices.filter(c => !opts.includes(c)));
   while (opts.length < 4 && rest.length) opts.push(rest.pop());
+  // 予約された問題では「まるさん」を必ず選択肢に混ぜる(正解・こばさんは残す)
+  if (g.idx === g.marusanIdx && choices.includes("まるさん") && !opts.includes("まるさん")) {
+    for (let i = opts.length - 1; i >= 0; i--) {
+      if (opts[i] !== KOBA && opts[i] !== im.answer) { opts[i] = "まるさん"; break; }
+    }
+  }
   shuffle(opts);
 
   const box = document.getElementById("answers");
@@ -530,6 +700,7 @@ function answer(btn, chosen, correct) {
   g.answered++;
   const ok = chosen === correct;
   if (ok) g.correct++;
+  ok ? sfxCorrect() : sfxWrong();
   document.querySelectorAll(".ans-btn").forEach(b => {
     b.disabled = true;
     if (b.textContent === correct) b.classList.add("correct");
@@ -561,7 +732,20 @@ function showResult() {
   document.getElementById("result-score").textContent = `${g.correct} / ${g.total} 問正解`;
   document.getElementById("result-comment").innerHTML = comment;
   show("scr-result");
-  if (rate >= .7) confetti();
+
+  // 正解率 半分以下 → 負けBGM＋ユーモア罵倒ボイス / それ以外 → 勝ちBGM＋紙吹雪
+  if (rate <= 0.5) {
+    startMusic("lose");
+    setTimeout(() => speak("ユー・ルーズ！ぜんぜんダメ！こばさん、泣いてるよ〜。出直してこーい！", { pitch: 0.7, rate: 0.95 }), 500);
+  } else {
+    startMusic("win");
+    confetti();
+    if (rate === 1) {
+      setTimeout(() => speak("パーフェクト！全問正解！あなたはもう、こばさんマスターだー！", { pitch: 1.35, rate: 1.05 }), 500);
+    } else if (rate >= 0.9) {
+      setTimeout(() => speak("お見事！あと少しでパーフェクトだったのに！", { pitch: 1.2, rate: 1.0 }), 500);
+    }
+  }
 }
 function confetti() {
   const emojis = ["🎊","🎉","✨","⭐","🍜","🔍"];
