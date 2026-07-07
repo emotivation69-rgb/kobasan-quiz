@@ -94,6 +94,10 @@
   .confetti { position:fixed; top:-20px; font-size:1.5rem; animation:fall linear forwards; z-index:5; pointer-events:none; }
   @keyframes fall { to { transform:translateY(110dvh) rotate(720deg); opacity:.6; } }
   .note { font-size:.85rem; color:#8a5a2b; text-align:center; margin:6px 0 12px; line-height:1.5; }
+  .btn.voice { background:linear-gradient(180deg,#7ec8ff,#3a9be8); box-shadow:0 4px 0 #2172b8; }
+  .btn.voice:active { box-shadow:0 1px 0 #2172b8; }
+  .btn.voice.playing { animation:voicePulse .7s ease-in-out infinite; }
+  @keyframes voicePulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.05)} }
   #file-input { display:none; }
   .spacer { flex:1; }
   #mute-btn { position:fixed; top:max(10px,env(safe-area-inset-top)); left:12px; z-index:200;
@@ -186,6 +190,7 @@
   <div class="result-icon" id="result-icon">🏆</div>
   <div class="result-score" id="result-score"></div>
   <div class="result-comment" id="result-comment"></div>
+  <button id="voice-btn" class="btn voice" onclick="playResultVoice()">🔊 ボイスを聞く</button>
   <button class="btn" onclick="show('scr-title')">戻る</button>
   <button class="btn gray" onclick="quitApp()">終了</button>
   <div class="spacer"></div>
@@ -365,28 +370,22 @@ function sfxTimeout() {
   tone(ntf("D3"), t + 0.28, 0.4, "sawtooth", sfxGain, 1);
 }
 
-// しゃべり(嬉しい/罵倒ボイス)。iOS対策で発話オブジェクトを保持し複数回リトライする
+// しゃべり(嬉しい/罵倒ボイス)。iOSはタップ操作から同期的に呼ぶ必要があるので遅延させない
 function speak(text, opts) {
   try {
     if (muted || !("speechSynthesis" in window)) return;
     if (!jaVoice) pickVoice();
-    const doSpeak = () => {
-      try {
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = "ja-JP";
-        if (jaVoice) u.voice = jaVoice;
-        u.rate = (opts && opts.rate) || 1;
-        u.pitch = (opts && opts.pitch) || 1;
-        u.volume = 1;
-        u.onend = u.onerror = () => { const i = _utterKeep.indexOf(u); if (i >= 0) _utterKeep.splice(i, 1); };
-        _utterKeep.push(u);                 // GC対策で参照を残す
-        try { speechSynthesis.resume(); } catch (e) {}
-        speechSynthesis.speak(u);
-      } catch (e) {}
-    };
-    // 直前の発話が詰まっている場合に備えて一度キャンセルしてから少し遅らせて発話
-    try { speechSynthesis.cancel(); } catch (e) {}
-    setTimeout(doSpeak, 60);
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ja-JP";
+    if (jaVoice) u.voice = jaVoice;
+    u.rate = (opts && opts.rate) || 1;
+    u.pitch = (opts && opts.pitch) || 1;
+    u.volume = 1;
+    u.onend = u.onerror = () => { const i = _utterKeep.indexOf(u); if (i >= 0) _utterKeep.splice(i, 1); };
+    _utterKeep.push(u);                 // GC対策で参照を残す
+    try { speechSynthesis.cancel(); } catch (e) {}   // 直前の発話をクリア
+    try { speechSynthesis.resume(); } catch (e) {}
+    speechSynthesis.speak(u);           // タップ内で同期的に発話(iOS必須)
   } catch (e) {}
 }
 
@@ -615,6 +614,7 @@ function shuffle(a) {
   return a;
 }
 let game = null;
+let resultVoice = null;   // 直近の結果ボイス {text, opts}
 async function startGame(total) {
   await ready;
   const pool = (await getAllImages()).filter(im => im.answer);
@@ -777,19 +777,37 @@ function showResult() {
   document.getElementById("result-comment").innerHTML = comment;
   show("scr-result");
 
-  // 正解率 半分以下 → 負けBGM＋ユーモア罵倒ボイス / それ以外 → 勝ちBGM＋紙吹雪
+  // このゲーム結果のボイス(🔊ボタンで再生。iPhoneはタップ経由でないと鳴らないため)
   if (rate <= 0.5) {
-    startMusic("lose");
-    setTimeout(() => speak("ユー・ルーズ！ぜんぜんダメ！こばさん、泣いてるよ〜。出直してこーい！", { pitch: 0.7, rate: 0.95 }), 500);
+    resultVoice = { text: "ユー・ルーズ！ぜんぜんダメ！こばさん、泣いてるよ〜。出直してこーい！", opts: { pitch: 0.7, rate: 0.95 } };
+  } else if (rate === 1) {
+    resultVoice = { text: "パーフェクト！全問正解！あなたはもう、こばさんマスターだー！", opts: { pitch: 1.35, rate: 1.05 } };
+  } else if (rate >= 0.9) {
+    resultVoice = { text: "お見事！あと少しでパーフェクトだったのに！", opts: { pitch: 1.2, rate: 1.0 } };
   } else {
-    startMusic("win");
-    confetti();
-    if (rate === 1) {
-      setTimeout(() => speak("パーフェクト！全問正解！あなたはもう、こばさんマスターだー！", { pitch: 1.35, rate: 1.05 }), 500);
-    } else if (rate >= 0.9) {
-      setTimeout(() => speak("お見事！あと少しでパーフェクトだったのに！", { pitch: 1.2, rate: 1.0 }), 500);
-    }
+    resultVoice = { text: comment.replace(/<br>/g, " ").replace(/！+/g, "！"), opts: { pitch: 1.1, rate: 1.0 } };
   }
+
+  // 正解率 半分以下 → 負けBGM / それ以外 → 勝ちBGM＋紙吹雪
+  if (rate <= 0.5) { startMusic("lose"); }
+  else { startMusic("win"); confetti(); }
+
+  // PC等では自動でも喋る(iPhoneでは無音なので🔊ボタンで鳴らす)
+  setTimeout(() => speak(resultVoice.text, resultVoice.opts), 500);
+}
+
+// 結果画面の🔊ボタン: ユーザー操作から直接呼ぶ → iPhoneでも確実に鳴る
+function playResultVoice() {
+  if (!resultVoice) return;
+  initAudio();
+  const btn = document.getElementById("voice-btn");
+  if (muted) { muted = false; localStorage.setItem("koba-muted", "0");
+    if (musicGain) musicGain.gain.value = 0.10; if (sfxGain) sfxGain.gain.value = 0.22;
+    document.getElementById("mute-btn").textContent = "🔊"; }
+  speak(resultVoice.text, resultVoice.opts);
+  btn.classList.add("playing");
+  clearTimeout(playResultVoice._t);
+  playResultVoice._t = setTimeout(() => btn.classList.remove("playing"), 3500);
 }
 function confetti() {
   const emojis = ["🎊","🎉","✨","⭐","🍜","🔍"];
