@@ -258,6 +258,20 @@ const INITIAL_CHOICES = [KOBA,"まるさん","ケンコバ","マシオカ","獅�
 let actx = null, musicGain = null, sfxGain = null, currentMusic = null;
 let muted = localStorage.getItem("koba-muted") === "1";
 
+// 読み上げ用: 日本語ボイスを選んでおく＆発話オブジェクトを保持(iOSでGCされて無音になる不具合対策)
+let jaVoice = null;
+const _utterKeep = [];
+function pickVoice() {
+  try {
+    const vs = speechSynthesis.getVoices();
+    jaVoice = vs.find(v => v.lang && v.lang.toLowerCase().indexOf("ja") === 0) || jaVoice;
+  } catch (e) {}
+}
+if ("speechSynthesis" in window) {
+  pickVoice();
+  try { speechSynthesis.addEventListener("voiceschanged", pickVoice); } catch (e) {}
+}
+
 // 音名 → 周波数 ("C4","D#5","-"(休符) 等)
 function ntf(name) {
   if (!name || name === "-") return 0;
@@ -294,7 +308,7 @@ function initAudio() {
     musicGain = actx.createGain(); musicGain.gain.value = muted ? 0 : 0.10; musicGain.connect(actx.destination);
     sfxGain = actx.createGain();   sfxGain.gain.value = muted ? 0 : 0.22;   sfxGain.connect(actx.destination);
     // iOSのSpeechSynthesisをユーザー操作中に解錠
-    try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+    try { pickVoice(); const u = new SpeechSynthesisUtterance(" "); u.volume = 0; _utterKeep.push(u); speechSynthesis.speak(u); } catch (e) {}
   }
   if (actx.state === "suspended") actx.resume();
   if (fresh) { const cur = document.querySelector(".screen.active"); if (cur) musicForScreen(cur.id); }
@@ -351,17 +365,28 @@ function sfxTimeout() {
   tone(ntf("D3"), t + 0.28, 0.4, "sawtooth", sfxGain, 1);
 }
 
-// しゃべり(嬉しい/罵倒ボイス)。iOSは環境により無音のことあり(BGMで感情は伝わる)
+// しゃべり(嬉しい/罵倒ボイス)。iOS対策で発話オブジェクトを保持し複数回リトライする
 function speak(text, opts) {
   try {
     if (muted || !("speechSynthesis" in window)) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = "ja-JP";
-    u.rate = (opts && opts.rate) || 1;
-    u.pitch = (opts && opts.pitch) || 1;
-    u.volume = 1;
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
+    if (!jaVoice) pickVoice();
+    const doSpeak = () => {
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = "ja-JP";
+        if (jaVoice) u.voice = jaVoice;
+        u.rate = (opts && opts.rate) || 1;
+        u.pitch = (opts && opts.pitch) || 1;
+        u.volume = 1;
+        u.onend = u.onerror = () => { const i = _utterKeep.indexOf(u); if (i >= 0) _utterKeep.splice(i, 1); };
+        _utterKeep.push(u);                 // GC対策で参照を残す
+        try { speechSynthesis.resume(); } catch (e) {}
+        speechSynthesis.speak(u);
+      } catch (e) {}
+    };
+    // 直前の発話が詰まっている場合に備えて一度キャンセルしてから少し遅らせて発話
+    try { speechSynthesis.cancel(); } catch (e) {}
+    setTimeout(doSpeak, 60);
   } catch (e) {}
 }
 
@@ -377,6 +402,10 @@ function toggleMute() {
 
 // 最初のタップで音を解錠
 document.addEventListener("pointerdown", initAudio, { once: true });
+// タップのたびに読み上げを起こしておく(iOSで途中停止・無音になるのを防ぐ)
+document.addEventListener("pointerdown", () => {
+  if (!muted && "speechSynthesis" in window) { try { speechSynthesis.resume(); } catch (e) {} }
+});
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("mute-btn").textContent = muted ? "🔇" : "🔊";
 });
