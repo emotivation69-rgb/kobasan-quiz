@@ -144,6 +144,9 @@
 
   .btn.blue { background:#33b7ff; color:#fff; box-shadow:0 6px 0 #1180cf; }
   .btn.blue:active { box-shadow:0 2px 0 #1180cf; }
+  .mode-row { display:flex; gap:10px; width:100%; max-width:360px; margin:9px auto; }
+  .mode-row .btn { margin:0; max-width:none; flex:1; padding:12px 6px; }
+  .mode-row .btn .big { font-size:1.35rem; }
   /* タイムアタック */
   #scr-ta { justify-content:flex-start; padding-top:max(12px,env(safe-area-inset-top)); }
   #ta-time { background:#fff !important; min-width:84px; text-align:center; }
@@ -207,7 +210,10 @@
   <button class="btn green" onclick="startGame(10)"><span class="big">10問</span><small>ビギナー</small></button>
   <button class="btn" onclick="startGame(20)"><span class="big">20問</span><small>中級者</small></button>
   <button class="btn red" onclick="startGame(30)"><span class="big">30問</span><small>中毒者</small></button>
-  <button class="btn blue" onclick="startTimeAttack()"><span class="big">タイムアタック</span><small>15問・こばさん２択</small></button>
+  <div class="mode-row">
+    <button class="btn blue" onclick="startTimeAttack(15)"><span class="big">⏱15問</span><small>タイムアタック</small></button>
+    <button class="btn blue" onclick="startTimeAttack(30)"><span class="big">⏱30問</span><small>タイムアタック</small></button>
+  </div>
   <button class="btn gray" onclick="show('scr-title')">戻る</button>
   <div class="spacer"></div>
 </div>
@@ -309,7 +315,7 @@
     <div id="ta-register"></div>
     <div id="ta-ranking" class="ranking"></div>
   </div>
-  <button class="btn blue" onclick="startTimeAttack()">もう一度</button>
+  <button class="btn blue" onclick="taAgain()">もう一度</button>
   <button class="btn gray" onclick="show('scr-title')">戻る</button>
 </div>
 
@@ -960,9 +966,11 @@ function quitApp() {
   show("scr-bye");
 }
 
-/* ================= タイムアタック15問（こばさん2択） ================= */
+/* ================= タイムアタック（こばさん2択・15問/30問） ================= */
 let ta = null;
-const TA_TOTAL = 15, TA_KOBA = 8;   // 15問中こばさん8問(残り7問はNOTこばさん)
+// こばさん出題数: 15問→7問固定 / 30問→8〜12問ランダム
+function taKobaCount(total) { return total === 30 ? (8 + Math.floor(Math.random() * 5)) : 7; }
+function taRankKey(total) { return "koba-ta-rank-" + total; }
 
 function fmtTime(ms) {
   const s = ms / 1000;
@@ -973,17 +981,17 @@ function fmtTime(ms) {
 function escapeHtml(t) {
   return String(t).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 }
-function taBuild(pool) {
+function taBuild(pool, total, kobaN) {
   const koba = pool.filter(im => im.answer === KOBA);
   const not  = pool.filter(im => im.answer !== KOBA);
-  // こばさん: 写真が足りなければシャッフルして再利用(4枚しかないため重複は許容)
+  // こばさん: 写真が足りなければシャッフルして再利用(重複許容)
   const kq = [];
-  if (koba.length) { let bag = []; while (kq.length < TA_KOBA) { if (!bag.length) bag = shuffle(koba.slice()); kq.push(bag.pop()); } }
+  if (koba.length) { let bag = []; while (kq.length < kobaN) { if (!bag.length) bag = shuffle(koba.slice()); kq.push(bag.pop()); } }
   // NOTこばさん: 重複なし
-  const nq = shuffle(not.slice()).slice(0, TA_TOTAL - TA_KOBA);
+  const nq = shuffle(not.slice()).slice(0, total - kobaN);
   let all = kq.concat(nq);
-  if (all.length < TA_TOTAL) { const bag = shuffle(pool.slice()); while (all.length < TA_TOTAL && bag.length) all.push(bag.pop()); }
-  all = shuffle(all).slice(0, TA_TOTAL);
+  if (all.length < total) { const bag = shuffle(pool.slice()); while (all.length < total && bag.length) all.push(bag.pop()); }
+  all = shuffle(all).slice(0, total);
   // 同じ画像が連続しないよう整える
   for (let i = 1; i < all.length; i++) {
     if (all[i].id === all[i-1].id) {
@@ -994,11 +1002,13 @@ function taBuild(pool) {
   }
   return all.map(im => ({ im, isKoba: im.answer === KOBA }));
 }
-async function startTimeAttack() {
+async function startTimeAttack(total) {
+  total = (total === 30) ? 30 : 15;
   await ready;
   const pool = (await getAllImages()).filter(im => im.answer);
   if (pool.length === 0) { alert("正解が設定された画像がないよ！\n設定 →「画像と正解を紐付け」で登録してね。"); return; }
-  ta = { order: taBuild(pool), idx: 0, correct: 0, startTime: Date.now(), timerInterval: null, finished: false, totalMs: 0 };
+  const kobaN = taKobaCount(total);
+  ta = { total, kobaN, order: taBuild(pool, total, kobaN), idx: 0, correct: 0, startTime: Date.now(), timerInterval: null, finished: false, totalMs: 0 };
   startMusic("game");
   show("scr-ta");
   taRender();
@@ -1016,7 +1026,7 @@ function taStopTimer() { if (ta && ta.timerInterval) { clearInterval(ta.timerInt
 function taRender() {
   const q = ta.order[ta.idx];
   document.getElementById("ta-no").textContent = (ta.idx + 1) + "問目";
-  document.getElementById("ta-score").textContent = ta.correct + "/" + TA_TOTAL;
+  document.getElementById("ta-score").textContent = ta.correct + "/" + ta.total;
   document.getElementById("ta-img").src = q.im.data;
 }
 function taAnswer(saidKoba) {
@@ -1025,7 +1035,7 @@ function taAnswer(saidKoba) {
   const ok = (saidKoba === q.isKoba);
   if (ok) { ta.correct++; sfxCorrect(); } else { sfxWrong(); }
   ta.idx++;
-  document.getElementById("ta-score").textContent = ta.correct + "/" + TA_TOTAL;
+  document.getElementById("ta-score").textContent = ta.correct + "/" + ta.total;
   if (ta.idx >= ta.order.length) { taFinish(); return; }
   taRender();
 }
@@ -1034,11 +1044,11 @@ function taFinish() {
   ta.totalMs = Date.now() - ta.startTime;
   taStopTimer();
   stopMusic();
-  const perfect = ta.correct === TA_TOTAL;
+  const perfect = ta.correct === ta.total;
   document.getElementById("ta-result-icon").textContent = perfect ? "🏆" : "⏱️";
   document.getElementById("ta-result-time").textContent = fmtTime(ta.totalMs);
   document.getElementById("ta-result-sub").innerHTML =
-    "正解 " + ta.correct + " / " + TA_TOTAL + "<br>" +
+    "タイムアタック" + ta.total + "問<br>正解 " + ta.correct + " / " + ta.total + "<br>" +
     (perfect ? "全問正解！ランキングに登録できるよ！" : "全問正解でランキングに登録できるよ！");
   const reg = document.getElementById("ta-register");
   if (perfect) {
@@ -1051,14 +1061,15 @@ function taFinish() {
   show("scr-ta-result");
   if (perfect) { startMusic("win"); confetti(); } else { startMusic("title"); }
 }
-function taGetRanking() {
-  try { return JSON.parse(localStorage.getItem("koba-ta-rank") || "[]"); } catch (e) { return []; }
+function taGetRanking(total) {
+  try { return JSON.parse(localStorage.getItem(taRankKey(total)) || "[]"); } catch (e) { return []; }
 }
 function renderTaRanking(highlight) {
-  const list = taGetRanking();
+  const total = ta ? ta.total : 15;
+  const list = taGetRanking(total);
   const box = document.getElementById("ta-ranking");
   const medals = ["🥇","🥈","🥉","4位","5位"];
-  let html = '<div class="rank-title">🏅 ランキング TOP5</div>';
+  let html = '<div class="rank-title">🏅 ランキング TOP5（' + total + '問）</div>';
   if (!list.length) {
     html += '<div class="rank-empty">まだ記録がないよ。<br>全問正解で1位をねらおう！</div>';
   } else {
@@ -1072,27 +1083,28 @@ function renderTaRanking(highlight) {
   box.innerHTML = html;
 }
 function taRegister() {
-  if (!ta || !ta.finished || ta.correct !== TA_TOTAL) return;
+  if (!ta || !ta.finished || ta.correct !== ta.total) return;
   const inp = document.getElementById("ta-name");
   let name = ((inp && inp.value) || "").trim();
   if (!name) { alert("なまえを入れてね"); return; }
   name = name.slice(0, 10);
-  const list = taGetRanking();
+  const list = taGetRanking(ta.total);
   const entry = { name: name, ms: ta.totalMs };
   list.push(entry);
   list.sort((a, b) => a.ms - b.ms);
   const top = list.slice(0, 5);
-  localStorage.setItem("koba-ta-rank", JSON.stringify(top));
+  localStorage.setItem(taRankKey(ta.total), JSON.stringify(top));
   let myIndex = -1;
   for (let i = 0; i < top.length; i++) { if (top[i] === entry) { myIndex = i; break; } }
   document.getElementById("ta-register").innerHTML = '<div class="reg-done">登録したよ！🎉</div>';
   renderTaRanking(myIndex);
 }
+function taAgain() { startTimeAttack(ta ? ta.total : 15); }
 function taRestartPrompt() { document.getElementById("ta-confirm").classList.add("open"); }
 function taCloseConfirm() { document.getElementById("ta-confirm").classList.remove("open"); }
 function taDoRestart() {
   taCloseConfirm();
-  if (!ta) { startTimeAttack(); return; }
+  if (!ta) { startTimeAttack(15); return; }
   ta.idx = 0; ta.correct = 0; ta.finished = false; ta.startTime = Date.now();
   startMusic("game");
   show("scr-ta");
