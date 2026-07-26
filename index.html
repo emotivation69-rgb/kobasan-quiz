@@ -770,34 +770,20 @@ async function startGame(total) {
   // 10問/20問は1種だけ / 30問は全種。選ばれなかったまるさんはこのゲームから除外する
   const marusanPick = total >= 30 ? marusanImgs : marusanImgs.slice(0, 1);
   const others = pool.filter(im => im.answer !== KOBA && im.answer !== "まるさん");
-  const fillSrc = others.length ? others : pool;   // 保険(有名人画像が無い場合)
 
   let guaranteed = shuffle(kobaImgs.concat(marusanPick));
   if (guaranteed.length > total) guaranteed = guaranteed.slice(0, total);
 
-  const fill = [];
-  let bag = [];
-  while (fill.length < total - guaranteed.length) {
-    if (!bag.length) bag = shuffle(fillSrc.slice());
-    fill.push(bag.pop());
-  }
+  // 埋め合わせは重複なし(同じ画像を1ゲームに2回出さない)
+  const need = Math.max(0, total - guaranteed.length);
+  const fill = shuffle(others.slice()).slice(0, need);
 
-  let order = shuffle(guaranteed.concat(fill));
-  // 同じ画像が連続しないよう軽く整える
-  for (let i = 1; i < order.length; i++) {
-    if (order[i].id === order[i - 1].id) {
-      for (let j = i + 1; j < order.length; j++) {
-        if (order[j].id !== order[i - 1].id && (i + 1 >= order.length || order[j].id !== order[i + 1].id)) {
-          [order[i], order[j]] = [order[j], order[i]];
-          break;
-        }
-      }
-    }
-  }
+  const order = shuffle(guaranteed.concat(fill));
 
   // 制限時間: 30問モードは3秒、それ以外は5秒
   const limit = total === 30 ? 3 : 5;
-  game = { total, order, idx: 0, correct: 0, answered: 0, lock: false, limit, timerId: null };
+  // 在庫が少なくtotalに満たない場合は実際の出題数を採用(重複させないため)
+  game = { total: order.length, order, idx: 0, correct: 0, answered: 0, lock: false, limit, timerId: null };
   startMusic("game");
   show("scr-game");
   nextQuestion();
@@ -982,24 +968,16 @@ function escapeHtml(t) {
   return String(t).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
 }
 function taBuild(pool, total, kobaN) {
-  const koba = pool.filter(im => im.answer === KOBA);
-  const not  = pool.filter(im => im.answer !== KOBA);
-  // こばさん: 写真が足りなければシャッフルして再利用(重複許容)
-  const kq = [];
-  if (koba.length) { let bag = []; while (kq.length < kobaN) { if (!bag.length) bag = shuffle(koba.slice()); kq.push(bag.pop()); } }
-  // NOTこばさん: 重複なし
-  const nq = shuffle(not.slice()).slice(0, total - kobaN);
-  let all = kq.concat(nq);
-  if (all.length < total) { const bag = shuffle(pool.slice()); while (all.length < total && bag.length) all.push(bag.pop()); }
-  all = shuffle(all).slice(0, total);
-  // 同じ画像が連続しないよう整える
-  for (let i = 1; i < all.length; i++) {
-    if (all[i].id === all[i-1].id) {
-      for (let j = i+1; j < all.length; j++) {
-        if (all[j].id !== all[i-1].id && (i+1 >= all.length || all[j].id !== all[i+1].id)) { [all[i],all[j]]=[all[j],all[i]]; break; }
-      }
-    }
-  }
+  // 重複なし: 各画像は最大1回。在庫を超える枚数は要求しない
+  const koba = shuffle(pool.filter(im => im.answer === KOBA));
+  const not  = shuffle(pool.filter(im => im.answer !== KOBA));
+  let kN = Math.min(kobaN, koba.length);
+  let nN = Math.min(total - kN, not.length);
+  // 合計が足りなければ在庫のある側から補充(それでも重複はさせない)
+  let need = total - (kN + nN);
+  if (need > 0) { const add = Math.min(need, koba.length - kN); kN += add; need -= add; }
+  if (need > 0) { const add = Math.min(need, not.length - nN); nN += add; need -= add; }
+  const all = shuffle(koba.slice(0, kN).concat(not.slice(0, nN)));
   return all.map(im => ({ im, isKoba: im.answer === KOBA }));
 }
 async function startTimeAttack(total) {
@@ -1008,7 +986,9 @@ async function startTimeAttack(total) {
   const pool = (await getAllImages()).filter(im => im.answer);
   if (pool.length === 0) { alert("正解が設定された画像がないよ！\n設定 →「画像と正解を紐付け」で登録してね。"); return; }
   const kobaN = taKobaCount(total);
-  ta = { total, kobaN, order: taBuild(pool, total, kobaN), idx: 0, correct: 0, startTime: Date.now(), timerInterval: null, finished: false, totalMs: 0 };
+  const order = taBuild(pool, total, kobaN);
+  // mode=選んだ問題数(ランキング/表示用) total=実際に出題する問題数(在庫が少ない場合は減る=重複させないため)
+  ta = { mode: total, total: order.length, kobaN, order, idx: 0, correct: 0, startTime: Date.now(), timerInterval: null, finished: false, totalMs: 0 };
   startMusic("game");
   show("scr-ta");
   taRender();
@@ -1048,7 +1028,7 @@ function taFinish() {
   document.getElementById("ta-result-icon").textContent = perfect ? "🏆" : "⏱️";
   document.getElementById("ta-result-time").textContent = fmtTime(ta.totalMs);
   document.getElementById("ta-result-sub").innerHTML =
-    "タイムアタック" + ta.total + "問<br>正解 " + ta.correct + " / " + ta.total + "<br>" +
+    "タイムアタック" + ta.mode + "問<br>正解 " + ta.correct + " / " + ta.total + "<br>" +
     (perfect ? "全問正解！ランキングに登録できるよ！" : "全問正解でランキングに登録できるよ！");
   const reg = document.getElementById("ta-register");
   if (perfect) {
@@ -1065,11 +1045,11 @@ function taGetRanking(total) {
   try { return JSON.parse(localStorage.getItem(taRankKey(total)) || "[]"); } catch (e) { return []; }
 }
 function renderTaRanking(highlight) {
-  const total = ta ? ta.total : 15;
-  const list = taGetRanking(total);
+  const mode = ta ? ta.mode : 15;
+  const list = taGetRanking(mode);
   const box = document.getElementById("ta-ranking");
   const medals = ["🥇","🥈","🥉","4位","5位"];
-  let html = '<div class="rank-title">🏅 ランキング TOP5（' + total + '問）</div>';
+  let html = '<div class="rank-title">🏅 ランキング TOP5（' + mode + '問）</div>';
   if (!list.length) {
     html += '<div class="rank-empty">まだ記録がないよ。<br>全問正解で1位をねらおう！</div>';
   } else {
@@ -1088,18 +1068,18 @@ function taRegister() {
   let name = ((inp && inp.value) || "").trim();
   if (!name) { alert("なまえを入れてね"); return; }
   name = name.slice(0, 10);
-  const list = taGetRanking(ta.total);
+  const list = taGetRanking(ta.mode);
   const entry = { name: name, ms: ta.totalMs };
   list.push(entry);
   list.sort((a, b) => a.ms - b.ms);
   const top = list.slice(0, 5);
-  localStorage.setItem(taRankKey(ta.total), JSON.stringify(top));
+  localStorage.setItem(taRankKey(ta.mode), JSON.stringify(top));
   let myIndex = -1;
   for (let i = 0; i < top.length; i++) { if (top[i] === entry) { myIndex = i; break; } }
   document.getElementById("ta-register").innerHTML = '<div class="reg-done">登録したよ！🎉</div>';
   renderTaRanking(myIndex);
 }
-function taAgain() { startTimeAttack(ta ? ta.total : 15); }
+function taAgain() { startTimeAttack(ta ? ta.mode : 15); }
 function taRestartPrompt() { document.getElementById("ta-confirm").classList.add("open"); }
 function taCloseConfirm() { document.getElementById("ta-confirm").classList.remove("open"); }
 function taDoRestart() {
